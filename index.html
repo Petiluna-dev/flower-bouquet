@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D Pink Rose Bouquet</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 42%, #2c1e2a 0%, #171018 58%, #0b070d 100%);
+    }
+    canvas {
+      width: 100vw;
+      height: 100dvh;
+      display: block;
+      cursor: grab;
+      touch-action: none;
+      user-select: none;
+    }
+    canvas:active { cursor: grabbing; }
+  </style>
+</head>
+<body>
+  <canvas id="glCanvas"></canvas>
+
+  <script>
+    const canvas = document.getElementById('glCanvas');
+    const gl = canvas.getContext('webgl', { antialias: true, alpha: true, powerPreference: 'high-performance' });
+
+    function mulberry32(seed) {
+      return function () {
+        let t = (seed += 0x6d2b79f5);
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    const VS_SRC = `
+      attribute vec3 aPos;
+      attribute vec3 aNorm;
+      attribute vec3 aCol;
+      attribute vec2 aUV;
+      attribute float aMat;
+      attribute vec3 aAnchor;
+      attribute float aDelay;
+      uniform mat4 uMVP;
+      uniform mat4 uModel;
+      uniform float uAnimTime;
+      varying vec3 vWorldPos;
+      varying vec3 vNorm;
+      varying vec3 vCol;
+      varying vec2 vUV;
+      varying float vMat;
+      float easeOutBack(float t) { float x = t - 1.0; return 1.0 + 2.35 * x * x * x + 1.35 * x * x; }
+      void main() {
+        float rawT = clamp((uAnimTime - aDelay * 2.25) / 0.82, 0.0, 1.0);
+        float s = rawT <= 0.001 ? 0.0 : clamp(easeOutBack(rawT), 0.0, 1.12);
+        float inv = 1.0 - rawT;
+        float slide = inv * inv * inv;
+        float ang = slide * 0.85;
+        float ca = cos(ang), sa = sin(ang);
+        vec3 local = (aPos - aAnchor) * s;
+        vec3 spun = vec3(local.x * ca - local.z * sa, local.y, local.x * sa + local.z * ca);
+        vec3 animPos = aAnchor + spun + vec3(aAnchor.x * slide * 0.45, slide * 0.65, aAnchor.z * slide * 0.45);
+        vec3 nSpun = vec3(aNorm.x * ca - aNorm.z * sa, aNorm.y, aNorm.x * sa + aNorm.z * ca);
+        vec4 wp = uModel * vec4(animPos, 1.0);
+        vWorldPos = wp.xyz;
+        vNorm = normalize(mat3(uModel) * nSpun);
+        vCol = aCol;
+        vUV = aUV;
+        vMat = aMat;
+        gl_Position = uMVP * wp;
+      }
+    `;
+
+    const FS_SRC = `
+      precision highp float;
+      varying vec3 vWorldPos;
+      varying vec3 vNorm;
+      varying vec3 vCol;
+      varying vec2 vUV;
+      varying float vMat;
+      uniform vec3 uCamPos;
+
+      vec3 aces(vec3 x) {
+        return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+      }
+
+      void main() {
+        vec3 N = normalize(vNorm);
+        if (!gl_FrontFacing) N = -N;
+        vec3 V = normalize(uCamPos - vWorldPos);
+
+        vec3 baseCol = vCol;
+        float specPow = 24.0, specInt = 0.18, sssStr = 0.0;
+        vec3 sssTint = vec3(1.0, 0.35, 0.52);
+
+        if (vMat < 0.5) {
+          float veins = sin(vUV.x * 38.0 + sin(vUV.y * 10.0) * 1.4) * 0.025;
+          baseCol += vec3(veins) + vec3(0.08, 0.06, 0.07) * smoothstep(0.55, 1.0, vUV.y);
+          specPow = 18.0; specInt = 0.14; sssStr = 0.42;
+        } else if (vMat < 1.5) {
+          float rib = sin((vUV.x * 0.85 + vUV.y * 0.35) * 86.0);
+          float ribSlope = cos((vUV.x * 0.85 + vUV.y * 0.35) * 86.0);
+          vec3 up = abs(N.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+          N = normalize(N + normalize(cross(up, N)) * ribSlope * 0.24);
+          baseCol *= (0.94 + rib * 0.075);
+          specPow = 10.0; specInt = 0.07; sssStr = 0.08;
+        } else if (vMat < 2.5) {
+          baseCol *= (0.97 + sin(vUV.x * 19.0 + vUV.y * 13.0) * cos(vUV.y * 23.0 - vUV.x * 9.0) * 0.035);
+          specPow = 12.0; specInt = 0.08; sssStr = 0.28; sssTint = vec3(1.0, 0.82, 0.88);
+        } else if (vMat < 3.5) {
+          baseCol += vec3(sin(vUV.x * 60.0) * 0.02);
+          specPow = 48.0; specInt = 0.55; sssStr = 0.18;
+        } else if (vMat < 4.5) {
+          baseCol += vec3(0.04, 0.08, 0.02) * exp(-abs(vUV.x - 0.5) * 24.0) * 0.07;
+          specPow = 32.0; specInt = 0.26; sssStr = 0.22; sssTint = vec3(0.45, 0.78, 0.25);
+        } else {
+          specPow = 14.0; specInt = 0.12; sssStr = 0.35; sssTint = vec3(1.0, 0.76, 0.85);
+        }
+
+        vec3 L1 = normalize(vec3(-0.52, 0.85, 0.65));
+        vec3 L2 = normalize(vec3(0.75, 0.25, 0.45));
+        vec3 L3 = normalize(vec3(0.0, 0.55, -0.88));
+        float diff1 = max(dot(N, L1), 0.0), diff2 = max(dot(N, L2), 0.0), diff3 = max(dot(N, L3), 0.0);
+        float wrap1 = max(0.0, (dot(N, L1) + 0.55) / 1.55), wrap3 = max(0.0, (dot(-N, L3) + 0.45) / 1.45);
+        float spec1 = pow(max(dot(N, normalize(L1 + V)), 0.0), specPow) * specInt;
+        float spec2 = pow(max(dot(N, normalize(L2 + V)), 0.0), specPow * 0.7) * (specInt * 0.45);
+        float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+
+        vec3 color = mix(vec3(0.24, 0.16, 0.20), vec3(0.38, 0.35, 0.37), N.y * 0.5 + 0.5) * baseCol;
+        color += baseCol * vec3(1.05, 0.99, 0.97) * diff1 * 0.78;
+        color += baseCol * vec3(1.0, 0.90, 0.94) * diff2 * 0.32;
+        color += baseCol * vec3(0.96, 0.92, 1.0) * diff3 * 0.24;
+        color += baseCol * sssTint * (wrap1 * 0.35 + wrap3 * 0.28) * sssStr;
+        color += vec3(1.0, 0.96, 0.98) * (spec1 + spec2);
+        color += mix(baseCol, vec3(1.0, 0.88, 0.93), 0.6) * fresnel * (0.14 + sssStr * 0.35);
+        color *= smoothstep(-1.15, -0.55, vWorldPos.y) * 0.12 + 0.88;
+        color = pow(aces(color * 1.15), vec3(1.0 / 2.15));
+        gl_FragColor = vec4(color, 1.0);
+      }
+    `;
+
+    function compileShader(type, src) {
+      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s;
+    }
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compileShader(gl.VERTEX_SHADER, VS_SRC));
+    gl.attachShader(prog, compileShader(gl.FRAGMENT_SHADER, FS_SRC));
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
+
+    const positions = [], normals = [], colors = [], uvs = [], mats = [], anchors = [], delays = [], indices = [];
+    let curAnchor = [0, 0, 0], curDelay = 0.0;
+    const vSub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const vAdd = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    const vScale = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+    const vCross = (a, b) => [a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]];
+    const vNorm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0]/l, a[1]/l, a[2]/l]; };
+    const lerp3 = (a, b, t) => [a[0] + (b[0] - a[0])*t, a[1] + (b[1] - a[1])*t, a[2] + (b[2] - a[2])*t];
+
+    function addGridMesh(grid, nu, nv, matId) {
+      const baseIdx = positions.length / 3;
+      const calcNorm = [];
+      for (let i = 0; i <= nu; i++) {
+        calcNorm[i] = [];
+        for (let j = 0; j <= nv; j++) {
+          const i0 = Math.max(0, i - 1), i1 = Math.min(nu, i + 1);
+          const j0 = Math.max(0, j - 1), j1 = Math.min(nv, j + 1);
+          calcNorm[i][j] = vNorm(vCross(vSub(grid[i1][j].p, grid[i0][j].p), vSub(grid[i][j1].p, grid[i][j0].p)));
+        }
+      }
+      for (let i = 0; i <= nu; i++) {
+        for (let j = 0; j <= nv; j++) {
+          const vtx = grid[i][j];
+          positions.push(vtx.p[0], vtx.p[1], vtx.p[2]);
+          normals.push(calcNorm[i][j][0], calcNorm[i][j][1], calcNorm[i][j][2]);
+          colors.push(vtx.c[0], vtx.c[1], vtx.c[2]);
+          uvs.push(vtx.uv[0], vtx.uv[1]);
+          mats.push(matId);
+          anchors.push(curAnchor[0], curAnchor[1], curAnchor[2]);
+          delays.push(curDelay);
+        }
+      }
+      const stride = nv + 1;
+      for (let i = 0; i < nu; i++) {
+        for (let j = 0; j < nv; j++) {
+          const a = baseIdx + i * stride + j, b = baseIdx + (i + 1) * stride + j;
+          const c = baseIdx + (i + 1) * stride + (j + 1), d = baseIdx + i * stride + (j + 1);
+          indices.push(a, b, c, a, c, d);
+        }
+      }
+    }
+
+    function addCylinder(p0, p1, r0, r1, segs, col0, col1, matId) {
+      const dir = vNorm(vSub(p1, p0));
+      const u = vNorm(vCross(Math.abs(dir[1]) > 0.9 ? [1,0,0] : [0,1,0], dir));
+      const v = vNorm(vCross(dir, u));
+      const grid = [];
+      for (let i = 0; i <= segs; i++) {
+        grid[i] = [];
+        const a = (i / segs) * Math.PI * 2;
+        const radVec = vAdd(vScale(u, Math.cos(a)), vScale(v, Math.sin(a)));
+        grid[i][0] = { p: vAdd(p0, vScale(radVec, r0)), c: col0, uv: [i / segs, 0] };
+        grid[i][1] = { p: vAdd(p1, vScale(radVec, r1)), c: col1, uv: [i / segs, 1] };
+      }
+      addGridMesh(grid, segs, 1, matId);
+    }
+
+    function addSphere(center, radius, segU, segV, col, matId) {
+      const grid = [];
+      for (let i = 0; i <= segU; i++) {
+        grid[i] = [];
+        const theta = (i / segU) * Math.PI * 2;
+        for (let j = 0; j <= segV; j++) {
+          const phi = (j / segV) * Math.PI;
+          grid[i][j] = {
+            p: [center[0] + Math.sin(phi)*Math.cos(theta)*radius, center[1] + Math.cos(phi)*radius, center[2] + Math.sin(phi)*Math.sin(theta)*radius],
+            c: col, uv: [i / segU, j / segV]
+          };
+        }
+      }
+      addGridMesh(grid, segU, segV, matId);
+    }
+
+    const rand = mulberry32(20261227);
+
+    const rosePalettes = [
+      { deep: [0.76, 0.20, 0.40], mid: [0.95, 0.50, 0.66], rim: [0.99, 0.80, 0.88] },
+      { deep: [0.46, 0.04, 0.11], mid: [0.76, 0.10, 0.18], rim: [0.92, 0.24, 0.30] },
+      { deep: [0.84, 0.34, 0.30], mid: [0.97, 0.62, 0.54], rim: [1.00, 0.86, 0.78] },
+      { deep: [0.86, 0.72, 0.72], mid: [0.96, 0.92, 0.90], rim: [1.00, 0.99, 0.97] },
+      { deep: [0.52, 0.28, 0.64], mid: [0.76, 0.56, 0.86], rim: [0.92, 0.82, 0.97] },
+      { deep: [0.62, 0.09, 0.28], mid: [0.88, 0.26, 0.48], rim: [0.97, 0.58, 0.72] }
+    ];
+
+    function buildRose(center, normal, scale, palette, isPeony = false) {
+      const U = vNorm(vCross(Math.abs(normal[1]) > 0.92 ? [1,0,0] : [0,1,0], normal));
+      const V = vNorm(vCross(normal, U));
+      addSphere(vAdd(center, vScale(normal, -scale * 0.24)), scale * 0.38, 7, 5, [0.14, 0.32, 0.11], 4.0);
+      const rot0 = rand() * Math.PI * 2, { deep, mid, rim } = palette;
+      const petalCount = isPeony ? 26 : 22;
+      if (isPeony) addSphere(vAdd(center, vScale(normal, scale * 0.22)), scale * 0.14, 6, 5, [0.96, 0.76, 0.28], 5.0);
+      for (let pIdx = 0; pIdx < petalCount; pIdx++) {
+        const t = pIdx / (petalCount - 1), angle = rot0 + pIdx * 2.3999632, ca = Math.cos(angle), sa = Math.sin(angle);
+        const radDir = vAdd(vScale(U, ca), vScale(V, sa)), tanDir = vAdd(vScale(U, -sa), vScale(V, ca));
+        const baseRadius = scale * (0.06 + t * 0.36), petalHeight = scale * (0.54 + t * 0.46), petalWidth = scale * (0.36 + t * 0.48);
+        const openAngle = (isPeony ? 0.32 : 0.22) + Math.pow(t, 1.1) * 1.08, recurve = 0.28 + t * 0.52;
+        const grid = [];
+        for (let i = 0; i <= 4; i++) {
+          grid[i] = [];
+          const u = i / 4, uC = (u - 0.5) * 2.0;
+          for (let j = 0; j <= 4; j++) {
+            const v = j / 4;
+            const xSpan = uC * petalWidth * 0.58 * Math.sin(Math.pow(v, 0.72) * Math.PI * 0.88) * (1.0 - 0.12 * v * v);
+            const cup = (1.0 - uC * uC) * (0.14 + 0.1 * t) * scale * Math.sin(v * Math.PI);
+            const ruffle = Math.sin(u * Math.PI * (isPeony ? 3.0 : 2.0) + pIdx) * 0.03 * scale * v * v;
+            const outward = baseRadius + Math.sin(openAngle) * petalHeight * v + Math.pow(v, 2.8) * recurve * scale * 0.34 - cup;
+            const height = Math.cos(openAngle) * petalHeight * v - Math.pow(v, 3.2) * recurve * scale * 0.16 + ruffle;
+            const pt = vAdd(center, vAdd(vScale(radDir, outward), vAdd(vScale(tanDir, xSpan), vScale(normal, height))));
+            const col = lerp3(lerp3(deep, mid, t * 0.55 + v * 0.45), rim, Math.pow(v, 1.5) * (0.45 + t * 0.52));
+            grid[i][j] = { p: pt, c: col, uv: [u, v] };
+          }
+        }
+        addGridMesh(grid, 4, 4, 0.0);
+      }
+    }
+
+    const roseCount = 56, domeR = 0.98, domeBaseY = 0.56, maxPhi = 0.78, goldenAng = Math.PI * (3 - Math.sqrt(5));
+    const colorOrder = [0, 1, 0, 2, 3, 0, 4, 1, 5, 0, 2, 3, 1, 0, 4, 2, 5, 3, 0, 1];
+    for (let i = 0; i < roseCount; i++) {
+      const frac = (i + 0.5) / roseCount;
+      const phi = Math.acos(1.0 - frac * (1.0 - Math.cos(maxPhi)));
+      const theta = i * goldenAng;
+      const rx = Math.sin(phi) * Math.cos(theta) * domeR * 1.06;
+      const rz = Math.sin(phi) * Math.sin(theta) * domeR * 1.06;
+      const ry = domeBaseY + (Math.cos(phi) - Math.cos(maxPhi)) * 0.72 + (rand() - 0.5) * 0.06;
+      const pos = [rx, ry, rz], normal = vNorm([rx * 0.65, 0.95, rz * 0.65]);
+      const rScale = 0.162 * (0.94 + (1.0 - frac) * 0.10);
+      curAnchor = [rx * 0.35, 0, rz * 0.35]; curDelay = 0.06 + frac * 0.16;
+      addCylinder([rx * 0.11, -0.78, rz * 0.11], vAdd(pos, vScale(normal, -rScale * 0.28)), 0.015, 0.014, 5, [0.12,0.30,0.09], [0.18,0.42,0.14], 4.0);
+      curAnchor = pos; curDelay = 0.14 + frac * 0.36;
+      buildRose(pos, normal, rScale, rosePalettes[colorOrder[i % colorOrder.length]], i % 5 === 2 || i % 7 === 4);
+    }
+
+    // Sealed dark foliage cushion under the bouquet crown
+    {
+      const nu = 28, nv = 8, grid = [];
+      for (let i = 0; i <= nu; i++) {
+        grid[i] = [];
+        const a = (i / nu) * Math.PI * 2;
+        for (let j = 0; j <= nv; j++) {
+          const v = j / nv;
+          let r, y;
+          if (v <= 0.70) { const t = v / 0.70; r = 0.17 + Math.pow(t, 0.92) * 0.64; y = -0.80 + t * 1.32; }
+          else { const t = (v - 0.70) / 0.30; r = 0.81 * (1.0 - t); y = 0.52 + Math.sin(t * Math.PI * 0.5) * 0.22; }
+          grid[i][j] = { p: [Math.cos(a)*r, y, Math.sin(a)*r], c: lerp3([0.09,0.22,0.07],[0.13,0.30,0.10], v), uv: [i/nu, v] };
+        }
+      }
+      curAnchor = [0, 0.1, 0]; curDelay = 0.16;
+      addGridMesh(grid, nu, nv, 4.0);
+    }
+
+    // Continuous seamless 360° slender pink wrap cone
+    {
+      const nu = 32, nv = 8, grid = [];
+      for (let i = 0; i <= nu; i++) {
+        grid[i] = [];
+        const a = (i / nu) * Math.PI * 2;
+        for (let j = 0; j <= nv; j++) {
+          const v = j / nv, y = -0.82 + v * 1.48, r = 0.18 + Math.pow(v, 0.88) * 0.84;
+          grid[i][j] = { p: [Math.cos(a)*r, y, Math.sin(a)*r], c: lerp3([0.74,0.41,0.47],[0.85,0.53,0.59], v), uv: [i/nu*3, v] };
+        }
+      }
+      curAnchor = [0, -0.80, 0]; curDelay = 0.64;
+      addGridMesh(grid, nu, nv, 1.0);
+    }
+
+    // Slender bundled green flower stems (tangkay) + sealed bottom cap
+    curAnchor = [0, -1.25, 0]; curDelay = 0.04;
+    addCylinder([0, -1.72, 0], [0, -0.76, 0], 0.115, 0.155, 14, [0.12,0.29,0.09], [0.10,0.24,0.08], 4.0);
+    {
+      const nu = 16, nv = 2, grid = [];
+      for (let i = 0; i <= nu; i++) {
+        grid[i] = [];
+        const a = (i / nu) * Math.PI * 2;
+        for (let j = 0; j <= nv; j++) {
+          const r = (j / nv) * 0.12;
+          grid[i][j] = { p: [Math.cos(a)*r, -1.72, Math.sin(a)*r], c: [0.30,0.44,0.22], uv: [i/nu, j/nv] };
+        }
+      }
+      addGridMesh(grid, nu, nv, 4.0);
+    }
+    for (let i = 0; i < 18; i++) {
+      const a = (i / 18) * Math.PI * 2, rB = 0.105 + (i % 3) * 0.022, rT = 0.128, botY = -1.75 - (i % 4) * 0.024;
+      const midA = a + (i % 2 === 0 ? 0.04 : -0.04);
+      const midPt = [Math.cos(midA)*((rB+rT)*0.5), -1.26, Math.sin(midA)*((rB+rT)*0.5)];
+      const botPt = [Math.cos(a)*rB, botY, Math.sin(a)*rB], topPt = [Math.cos(a)*rT, -0.78, Math.sin(a)*rT];
+      const c0 = i%2===0 ? [0.17,0.41,0.13] : [0.24,0.48,0.17], c1 = [0.13,0.31,0.10];
+      curAnchor = [0, -1.25, 0]; curDelay = (i / 18) * 0.10;
+      addCylinder(botPt, midPt, 0.024, 0.023, 6, c0, c1, 4.0);
+      addCylinder(midPt, topPt, 0.023, 0.022, 6, c1, c1, 4.0);
+      addSphere(botPt, 0.022, 5, 4, [0.38,0.52,0.28], 4.0);
+    }
+
+    // Closed underside skirt tucked snugly into the stems
+    {
+      const nu = 32, nv = 9, grid = [];
+      for (let i = 0; i <= nu; i++) {
+        grid[i] = [];
+        const a = (i / nu) * Math.PI * 2, pleat = Math.sin(a*8)*0.024 + Math.cos(a*4)*0.014;
+        for (let j = 0; j <= nv; j++) {
+          const v = j / nv;
+          let y, r, col;
+          if (v <= 0.72) { const t = v / 0.72; y = -0.80 - t*0.44; r = 0.185 + Math.pow(t, 0.9)*(0.19 + pleat); col = lerp3([0.82,0.48,0.54],[0.88,0.56,0.62], t); }
+          else { const t = (v - 0.72) / 0.28; y = -1.24 + t*0.22; r = (0.375 + pleat)*(1 - t) + 0.115*t; col = lerp3([0.78,0.45,0.51],[0.64,0.34,0.40], t); }
+          grid[i][j] = { p: [Math.cos(a)*r, y, Math.sin(a)*r], c: col, uv: [i/nu*3.2, v] };
+        }
+      }
+      curAnchor = [0, -0.80, 0]; curDelay = 0.72;
+      addGridMesh(grid, nu, nv, 1.0);
+    }
+
+    for (let f = 0; f < 8; f++) {
+      const centerA = (f / 8) * Math.PI * 2 + 0.18, isBack = Math.sin(centerA) < 0.05;
+      curAnchor = [Math.cos(centerA)*0.22, -0.82, Math.sin(centerA)*0.22]; curDelay = 0.66 + (f / 8) * 0.18;
+      const maxH = (isBack ? 1.24 : 0.88) + (f % 2) * 0.14, baseMaxR = isBack ? 1.44 : 1.32, radialStep = f * 0.014;
+      const grid = [], basePink = f%2===0 ? [0.87,0.55,0.61] : [0.83,0.50,0.56];
+      for (let i = 0; i <= 10; i++) {
+        grid[i] = [];
+        const u = i / 10, uC = (u - 0.5) * 2.0, peak = 1.0 - Math.abs(uC)*0.22, a = centerA + uC*0.42;
+        for (let j = 0; j <= 10; j++) {
+          const v = j / 10;
+          const r = 0.22 + radialStep*(0.25 + 0.75*v) + Math.pow(v, 0.78)*(baseMaxR - 0.22) + Math.pow(v, 2.3)*0.14*(1 - Math.abs(uC)*0.35);
+          grid[i][j] = { p: [Math.cos(a)*r, -0.84 + v*(maxH + 0.84)*peak, Math.sin(a)*r], c: lerp3([0.76,0.43,0.49], basePink, v*0.85 + (1-Math.abs(uC))*0.15), uv: [u, v] };
+        }
+      }
+      addGridMesh(grid, 10, 10, 1.0);
+    }
+
+    for (let f = 0; f < 7; f++) {
+      const centerA = (f / 7) * Math.PI * 2 + 0.55, maxH = 0.78 + (f%3)*0.12, maxR = 1.22 + f*0.011, grid = [];
+      curAnchor = [Math.cos(centerA)*0.2, -0.76, Math.sin(centerA)*0.2]; curDelay = 0.58 + (f / 7) * 0.14;
+      for (let i = 0; i <= 8; i++) {
+        grid[i] = [];
+        const u = i / 8, uC = (u - 0.5)*2, a = centerA + uC*0.40, peak = 1 - Math.abs(uC)*0.18;
+        for (let j = 0; j <= 8; j++) {
+          const v = j / 8, r = 0.20 + Math.pow(v, 0.82)*(maxR - 0.20) + Math.sin(u*12 + f)*0.018*v;
+          grid[i][j] = { p: [Math.cos(a)*r, -0.76 + v*(maxH + 0.76)*peak, Math.sin(a)*r], c: lerp3([0.96,0.82,0.86],[0.99,0.90,0.93], v), uv: [u, v] };
+        }
+      }
+      addGridMesh(grid, 8, 8, 2.0);
+    }
+
+    curAnchor = [0, -0.84, 0]; curDelay = 0.85;
+    {
+      const grid = [];
+      for (let i = 0; i <= 28; i++) {
+        grid[i] = [];
+        const a = (i / 28) * Math.PI * 2;
+        for (let j = 0; j <= 4; j++) {
+          const v = j / 4, r = 0.265 + Math.sin(v*Math.PI)*0.02;
+          grid[i][j] = { p: [Math.cos(a)*r, -0.76 - v*0.17, Math.sin(a)*r], c: lerp3([0.82,0.30,0.48],[0.95,0.50,0.66], Math.sin(v*Math.PI)), uv: [i/28, v] };
+        }
+      }
+      addGridMesh(grid, 28, 4, 3.0);
+    }
+    curAnchor = [0, -0.84, 0.295]; curDelay = 0.90;
+    addSphere([0, -0.84, 0.295], 0.072, 10, 8, [0.92, 0.42, 0.60], 3.0);
+    [-1, 1].forEach((side) => {
+      const grid = [];
+      for (let i = 0; i <= 16; i++) {
+        grid[i] = [];
+        const t = i / 16, ang = t * Math.PI * 2;
+        const lx = side * (0.04 + Math.sin(t*Math.PI)*0.31), ly = -0.84 + Math.sin(ang)*0.11 + Math.sin(t*Math.PI)*0.03, lz = 0.295 + Math.sin(t*Math.PI)*0.10 + Math.cos(ang)*0.03;
+        for (let j = 0; j <= 4; j++) {
+          const v = j / 4, wid = (v - 0.5)*0.10*(0.55 + 0.45*Math.sin(t*Math.PI));
+          grid[i][j] = { p: [lx, ly + wid*0.55, lz + wid*0.85], c: lerp3([0.80,0.28,0.47],[0.96,0.54,0.70], Math.sin(v*Math.PI)), uv: [t, v] };
+        }
+      }
+      addGridMesh(grid, 16, 4, 3.0);
+    });
+    [-1, 1].forEach((side) => {
+      const grid = [];
+      for (let i = 0; i <= 14; i++) {
+        grid[i] = [];
+        const t = i / 14, tx = side*(0.03 + t*0.20 + Math.sin(t*4.2)*0.03), ty = -0.86 - t*0.56, tz = 0.30 + Math.sin(t*Math.PI)*0.09 + t*0.07;
+        for (let j = 0; j <= 3; j++) {
+          const v = j / 3, w = (v - 0.5)*(0.07 + t*0.025);
+          grid[i][j] = { p: [tx + w, ty, tz + Math.abs(w)*0.25], c: lerp3([0.82,0.30,0.49],[0.95,0.52,0.68], Math.sin(v*Math.PI)), uv: [t, v] };
+        }
+      }
+      addGridMesh(grid, 14, 3, 3.0);
+    });
+
+    for (let i = 0; i < 48; i++) {
+      const a = (i / 48) * Math.PI * 2 + (rand() - 0.5) * 0.08, r = 0.88 + rand()*0.12, y = 0.46 + rand()*0.18;
+      const base = [Math.cos(a)*r, y, Math.sin(a)*r], dir = vNorm([Math.cos(a), 0.34 + rand()*0.28, Math.sin(a)]);
+      curAnchor = base; curDelay = 0.42 + (i / 48) * 0.16;
+      const side = vNorm(vCross([0,1,0], dir)), up = vNorm(vCross(dir, side));
+      if (rand() > 0.55) {
+        const tip = vAdd(base, vScale(dir, 0.13));
+        addCylinder(base, tip, 0.032, 0.022, 6, [0.14,0.34,0.11], [0.22,0.48,0.17], 4.0);
+        if (rand() > 0.45) addSphere(tip, 0.032, 6, 5, [0.90,0.38,0.58], 0.0);
+      } else {
+        const len = 0.18 + rand()*0.08, wid = 0.055 + rand()*0.022, grid = [];
+        for (let ii = 0; ii <= 3; ii++) {
+          grid[ii] = [];
+          const u = ii/3, uC = (u-0.5)*2;
+          for (let jj = 0; jj <= 4; jj++) {
+            const v = jj/4;
+            grid[ii][jj] = { p: vAdd(base, vAdd(vScale(dir, v*len), vAdd(vScale(side, uC*Math.sin(v*Math.PI)*wid), vScale(up, Math.sin(v*Math.PI)*0.035 - v*v*0.02)))), c: lerp3([0.11,0.28,0.09],[0.22,0.46,0.16], v), uv: [u, v] };
+          }
+        }
+        addGridMesh(grid, 3, 4, 4.0);
+      }
+    }
+
+    const gypPalette = [[0.86,0.47,0.59],[0.94,0.70,0.78],[0.98,0.90,0.93],[0.74,0.35,0.47]];
+    for (let i = 0; i < 110; i++) {
+      const a = (i / 110) * Math.PI * 2 + (rand() - 0.5) * 0.12, r = 0.96 + rand()*0.16, y = 0.48 + rand()*0.30;
+      const cx = Math.cos(a)*r, cz = Math.sin(a)*r;
+      curAnchor = [cx, y, cz]; curDelay = 0.48 + (i / 110) * 0.18;
+      addCylinder([Math.cos(a)*(r-0.18), y-0.18, Math.sin(a)*(r-0.18)], [cx, y, cz], 0.006, 0.004, 4, [0.28,0.24,0.24], [0.36,0.28,0.30], 4.0);
+      for (let k = 0; k < 5 + Math.floor(rand()*3); k++) {
+        addSphere([cx + (rand()-0.5)*0.14, y + (rand()-0.5)*0.12, cz + (rand()-0.5)*0.14], 0.017 + rand()*0.013, 5, 4, gypPalette[Math.floor(rand()*gypPalette.length)], 5.0);
+      }
+    }
+
+    function makeBuf(data) {
+      const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW); return b;
+    }
+    const extUint = gl.getExtension('OES_element_index_uint');
+    const posBuf = makeBuf(positions), normBuf = makeBuf(normals), colBuf = makeBuf(colors), uvBuf = makeBuf(uvs), matBuf = makeBuf(mats), ancBuf = makeBuf(anchors), delBuf = makeBuf(delays);
+    const idxBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, extUint ? new Uint32Array(indices) : new Uint16Array(indices), gl.STATIC_DRAW);
+    const idxType = extUint ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
+
+    function bindAttr(buf, name, size) {
+      const loc = gl.getAttribLocation(prog, name);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+    }
+    bindAttr(posBuf, 'aPos', 3); bindAttr(normBuf, 'aNorm', 3); bindAttr(colBuf, 'aCol', 3); bindAttr(uvBuf, 'aUV', 2); bindAttr(matBuf, 'aMat', 1); bindAttr(ancBuf, 'aAnchor', 3); bindAttr(delBuf, 'aDelay', 1);
+
+    const uMVP = gl.getUniformLocation(prog, 'uMVP'), uModel = gl.getUniformLocation(prog, 'uModel'), uCamPos = gl.getUniformLocation(prog, 'uCamPos'), uAnimTime = gl.getUniformLocation(prog, 'uAnimTime');
+
+    function mat4Persp(fovy, aspect, near, far) {
+      const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+      return new Float32Array([f/aspect,0,0,0, 0,f,0,0, 0,0,(far+near)*nf,-1, 0,0,2*far*near*nf,0]);
+    }
+    function mat4LookAt(eye, center, up) {
+      const z = vNorm(vSub(eye, center)), x = vNorm(vCross(up, z)), y = vCross(z, x);
+      return new Float32Array([x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0, -(x[0]*eye[0]+x[1]*eye[1]+x[2]*eye[2]), -(y[0]*eye[0]+y[1]*eye[1]+y[2]*eye[2]), -(z[0]*eye[0]+z[1]*eye[1]+z[2]*eye[2]), 1]);
+    }
+    function mat4Mul(a, b) {
+      const out = new Float32Array(16);
+      for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) out[j*4+i] = a[i]*b[j*4] + a[4+i]*b[j*4+1] + a[8+i]*b[j*4+2] + a[12+i]*b[j*4+3];
+      return out;
+    }
+
+    let yaw = 0.25, pitch = 0.32, zoomFactor = 1.0;
+    let targetYaw = 0.25, targetPitch = 0.32, targetZoom = 1.0;
+    let isDragging = false, lastX = 0, lastY = 0, lastPinchDist = 0, dragDist = 0;
+    let animStart = performance.now();
+    const activePointers = new Map();
+
+    function getBaseDist() {
+      const aspect = canvas.width / Math.max(1, canvas.height);
+      return aspect < 1.0 ? 4.85 / Math.max(0.56, aspect) : 4.75;
+    }
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(window.innerWidth * dpr);
+      canvas.height = Math.round(window.innerHeight * dpr);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+    }
+
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+    function render(now) {
+      const time = now / 1000;
+      if (!isDragging) targetYaw += 0.0055;
+      yaw += (targetYaw - yaw) * 0.1; pitch += (targetPitch - pitch) * 0.1; zoomFactor += (targetZoom - zoomFactor) * 0.1;
+      gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      const dist = getBaseDist() * zoomFactor;
+      const eye = [Math.sin(yaw)*Math.cos(pitch)*dist, Math.sin(pitch)*dist - 0.14, Math.cos(yaw)*Math.cos(pitch)*dist];
+      const vp = mat4Mul(mat4Persp(0.68, canvas.width / Math.max(1, canvas.height), 0.1, 30.0), mat4LookAt(eye, [0, -0.14, 0], [0, 1, 0]));
+      gl.uniformMatrix4fv(uMVP, false, vp);
+      gl.uniformMatrix4fv(uModel, false, new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,Math.sin(time*1.4)*0.03,0,1]));
+      gl.uniform3fv(uCamPos, new Float32Array(eye));
+      gl.uniform1f(uAnimTime, (now - animStart) / 1000.0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+      gl.drawElements(gl.TRIANGLES, indices.length, idxType, 0);
+      requestAnimationFrame(render);
+    }
+
+    canvas.addEventListener('pointerdown', (e) => {
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      canvas.setPointerCapture(e.pointerId);
+      if (activePointers.size === 1) { isDragging = true; dragDist = 0; lastX = e.clientX; lastY = e.clientY; }
+      else if (activePointers.size === 2) {
+        const pts = Array.from(activePointers.values());
+        lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      }
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!activePointers.has(e.pointerId)) return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activePointers.size === 2) {
+        const pts = Array.from(activePointers.values());
+        const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        if (lastPinchDist > 0) targetZoom = Math.max(0.58, Math.min(1.5, targetZoom * (lastPinchDist / Math.max(1, d))));
+        lastPinchDist = d; dragDist += 10;
+      } else if (isDragging) {
+        const dx = e.clientX - lastX, dy = e.clientY - lastY;
+        dragDist += Math.hypot(dx, dy);
+        targetYaw -= dx * 0.011;
+        targetPitch = Math.max(-0.55, Math.min(1.42, targetPitch + dy * 0.01));
+        lastX = e.clientX; lastY = e.clientY;
+      }
+    });
+    function endPtr(e) {
+      const wasTap = activePointers.size === 1 && dragDist < 7;
+      activePointers.delete(e.pointerId);
+      if (activePointers.size < 2) lastPinchDist = 0;
+      if (activePointers.size === 0) {
+        isDragging = false;
+        if (wasTap) animStart = performance.now();
+      }
+    }
+    canvas.addEventListener('pointerup', endPtr);
+    canvas.addEventListener('pointercancel', endPtr);
+    canvas.addEventListener('wheel', (e) => { e.preventDefault(); targetZoom = Math.max(0.58, Math.min(1.5, targetZoom + e.deltaY * 0.0008)); }, { passive: false });
+    window.addEventListener('resize', resize);
+    resize();
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
